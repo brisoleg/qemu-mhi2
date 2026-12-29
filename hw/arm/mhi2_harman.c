@@ -463,6 +463,8 @@ static void mhi2_harman_machine_init(MachineClass *mc)
     mc->max_cpus = TEGRA30_NUM_PROCS;
     mc->default_cpus = TEGRA30_NUM_PROCS;
     mc->default_cpu_type = ARM_CPU_TYPE_NAME("cortex-a9");
+    /* Cortex-A9 has no 1 KiB tiny pages. Without this the TLB works in 1 KiB steps. */
+    mc->minimum_page_bits = 12;
     mc->valid_cpu_types = valid_cpu_types;
     mc->default_ram_size = 2 * GiB;
     mc->default_ram_id = "mhi2-harman.ram";

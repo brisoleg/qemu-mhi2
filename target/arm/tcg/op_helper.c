@@ -800,9 +800,16 @@ uint32_t HELPER(cpsr_read)(CPUARMState *env)
 
 void HELPER(cpsr_write)(CPUARMState *env, uint32_t val, uint32_t mask)
 {
+    /* In this ARM exception model, only M, E and IL contribute to
+     * cached hflags. cpsr_write handles all three. Thumb, condition
+     * state and VFP enable are sampled when looking up the next TB. */
+    if (mask == CPSR_I) {
+        /* SCR.AW and SCR.FW only restrict A and F. Preserve all other
+         * DAIF bits, including any bits above bit 31. */
+        env->daif = (env->daif & ~(uint64_t)CPSR_I) | (val & CPSR_I);
+        return;
+    }
     cpsr_write(env, val, mask, CPSRWriteByInstr);
-    /* TODO: Not all cpsr bits are relevant to hflags.  */
-    arm_rebuild_hflags(env);
 }
 
 /* Write the CPSR for a 32-bit exception return */
@@ -822,8 +829,8 @@ void HELPER(cpsr_write_eret)(CPUARMState *env, uint32_t val)
      * masking depends on whether we're returning to Thumb or ARM
      * state. Do the masking now.
      */
+    /* cpsr_write already rebuilt hflags. Aligning PC cannot change them. */
     env->regs[15] &= (env->thumb ? ~1 : ~3);
-    arm_rebuild_hflags(env);
 
     bql_lock();
     arm_call_el_change_hook(env_archcpu(env));

@@ -24,9 +24,13 @@
  */
 typedef struct CPUJumpCache {
     struct rcu_head rcu;
+    /* Local ARM32 guest on x86-64. Global invalidations can arrive
+     * concurrently from other vCPUs. Only the owner populates a slot. */
+    uint64_t generation;
     struct {
         TranslationBlock *tb;
         vaddr pc;
+        uint64_t generation;
     } array[TB_JMP_CACHE_SIZE];
 } CPUJumpCache;
 

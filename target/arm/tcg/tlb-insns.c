@@ -116,6 +116,8 @@ static void tlbimva_write(CPUARMState *env, const ARMCPRegInfo *ri,
     }
 }
 
+#include "exec/tlb-asid.h"
+
 static void tlbiasid_write(CPUARMState *env, const ARMCPRegInfo *ri,
                            uint64_t value)
 {
@@ -125,7 +127,7 @@ static void tlbiasid_write(CPUARMState *env, const ARMCPRegInfo *ri,
     if (tlb_force_broadcast(env)) {
         tlb_flush_all_cpus_synced(cs);
     } else {
-        tlb_flush(cs);
+        tlb_flush_asid(cs, value, A32_BANKED_CURRENT_REG_GET(env, contextidr));
     }
 }
 

@@ -508,6 +508,8 @@ static void fcse_write(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t value)
     }
 }
 
+#include "exec/tlb-asid.h"
+
 static void contextidr_write(CPUARMState *env, const ARMCPRegInfo *ri,
                              uint64_t value)
 {
@@ -520,6 +522,20 @@ static void contextidr_write(CPUARMState *env, const ARMCPRegInfo *ri,
          * format) this register includes the ASID, so do a TLB flush.
          * For PMSA it is purely a process ID and no action is needed.
          */
+        uint8_t from = raw_read(env, ri), to = value;
+        static ptrdiff_t world;     /* one security state may use saved TLBs */
+        ptrdiff_t w = qatomic_cmpxchg(&world, 0, ri->fieldoffset);
+        if (from != to && (!w || w == ri->fieldoffset)) {
+            uint64_t root[2] = {
+                env->cp15.ttbr0_ns << 32 | (uint32_t)env->cp15.ttbr0_s,
+                env->cp15.ttbr1_ns << 32 | (uint32_t)env->cp15.ttbr1_s,
+            };
+            raw_write(env, ri, value);
+            /* Everything below the stage 2 and physical indexes. */
+            tlb_switch_asid(CPU(cpu), from, to, root,
+                            (1u << (ARMMMUIdx_Stage2_S & ARM_MMU_IDX_COREIDX_MASK)) - 1);
+            return;
+        }
         tlb_flush(CPU(cpu));
     }
     raw_write(env, ri, value);
