@@ -89,6 +89,24 @@ def main():
             break
     else:
         raise ValueError('No production startup script')
+    # OOC gives up on IPL_CONFIG_DIR after a few seconds. It lives in the main IFS,
+    # which a slower host mounts later, leaving servicemgr without a startup mode.
+    # Start OOC once that directory exists; the OOC executable is unchanged.
+    for name, offset, size in entries(raw, base):
+        if name == 'usr/sbin/ooc-starter.sh':
+            lines = [line.rstrip() for line in raw[offset:offset+size].splitlines()
+                     if line.strip() and not line.strip().startswith(b'#')]
+            at = [i for i, line in enumerate(lines)
+                  if b'IPL_CONFIG_DIR=/etc/eso/production on ' in line]
+            if len(at) != 1:
+                print('Note: other OOC startup script, left unchanged')
+                break
+            lines.insert(at[0], b'waitfor /etc/eso/production 60')
+            script = b'#!/bin/ksh\n' + b'\n'.join(lines) + b'\n'
+            if len(script) > size:
+                print('Note: no room in the OOC startup script, left unchanged')
+                break
+            raw[offset:offset+size] = script.ljust(size, b' ')
     packed = zlib.compress(raw, 9)
     header = kernel[:0x800]
     header[:8] = b'ANDROID!'

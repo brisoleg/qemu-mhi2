@@ -12,10 +12,11 @@ from rcc_peer import Peer
 from view_ui import Panel, create_window
 
 app = QApplication([])
-for name, keyboard in [('vw', 13), ('audi-a3', 1), ('porsche', 13)]:
+for name, keyboard in [('vw', 13), ('vw-g13', 13), ('audi-a3', 1), ('porsche', 13)]:
     os.environ['MHI2_FIRMWARE'] = name
     peer = Peer.__new__(Peer)
     peer.profile = current()
+    width, height = peer.profile.get('display', (800, 480))
     peer.flows = {0: {'keypanel_reply': 123}}
     packets = []
     peer.comm = lambda key, flow, data: packets.append(data)
@@ -45,8 +46,8 @@ for name, keyboard in [('vw', 13), ('audi-a3', 1), ('porsche', 13)]:
     QTest.mouseClick(panel, Qt.LeftButton, pos=frame.center())
     if name != 'audi-a3':
         assert [event['action'] for event in events] == ['press', 'tap', 'release']
-        assert abs(events[0]['x'] - 400) <= 3
-        assert abs(events[0]['y'] - 240) <= 3
+        assert abs(events[0]['x'] - width // 2) <= 3
+        assert abs(events[0]['y'] - height // 2) <= 3
         events.clear()
         # Letterbox clicks must not operate controls at the screen edge.
         if not frame.contains(QPoint(0, 0)):
@@ -54,7 +55,7 @@ for name, keyboard in [('vw', 13), ('audi-a3', 1), ('porsche', 13)]:
             assert events == []
         QTest.mousePress(panel, Qt.LeftButton, pos=frame.center())
         QTest.mouseRelease(panel, Qt.LeftButton, pos=QPoint(panel.width()+10, panel.height()+10))
-        assert events[-1] == dict(type='touch', action='release', x=799, y=479)
+        assert events[-1] == dict(type='touch', action='release', x=width-1, y=height-1)
     else:
         assert events == []
         QTest.mouseClick(window.findChild(QPushButton, 'menu'), Qt.LeftButton)

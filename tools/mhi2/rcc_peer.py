@@ -169,8 +169,12 @@ class Peer:
             self.flows[key]=flow;self.tcp(key,flow,2)
             return
         x, y = int(event.get('x', 0)), int(event.get('y', 0))
-        if not 0 <= x < 800 or not 0 <= y < 480:
-            raise ValueError('Touch coordinates outside 800x480 display')
+        width, height = self.profile.get('display', (800, 480))
+        if not 0 <= x < width or not 0 <= y < height:
+            raise ValueError(f'Touch coordinates outside {width}x{height} display')
+        # The panel reports coarser units, which the HMI multiplies back.
+        scale = self.profile.get('touch_scale', 1)
+        x, y = x // scale, y // scale
         for key, flow in self.flows.items():
             if 'keypanel_reply' not in flow: continue
             now = int(time.monotonic() * 1000) & 0x7fffffff

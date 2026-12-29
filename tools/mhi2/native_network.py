@@ -14,11 +14,13 @@ DATA_KEY = 'dd69ea9b-1ce5-5e11-a4ed-663f5d66eb9a'
 
 def start(peer, event):
     action = event.get('action')
-    if action not in ('wifi', 'cellular'):
-        raise ValueError('Network action must be wifi or cellular')
+    if action not in ('wifi', 'cellular', 'data-automatic', 'data-manual', 'data-never'):
+        raise ValueError('Network action must be wifi, cellular or data-*')
     from firmware_profile import common_metadata
-    if common_metadata().get('release') != 'MHI2_ER_POG11_K5126':
-        raise ValueError('Native network client currently supports POG11 K5126')
+    # P4521 has the same service keys and method numbers (checked in its lsd.jar).
+    release = str(common_metadata().get('release'))
+    if release != 'MHI2_ER_POG11_K5126' and 'P4521' not in release:
+        raise ValueError('Native network client does not support ' + release)
     ssid = event.get('ssid', 'QEMU Wi-Fi')
     if (not isinstance(ssid, str) or not 1 <= len(ssid.encode()) <= 32 or
             '\0' in ssid):
@@ -56,6 +58,10 @@ def message(peer, key, flow, msg):
         if flow['action'] == 'wifi':
             call(12)
             call(19, struct.pack('!i', 2))  # Infrastructure station.
+        elif flow['action'].startswith('data-'):  # The user's choice in Settings.
+            call(18)
+            call(14, struct.pack('!i', ('data-automatic', 'data-manual',
+                                       'data-never').index(flow['action'])))
         else:
             call(18)
             call(36, encode('OptionalCDataProfile', dict(
@@ -66,6 +72,10 @@ def message(peer, key, flow, msg):
         mid = struct.unpack_from('!H', msg, 3)[0]
         # Profiles can include passwords: never dump arbitrary reply bytes.
         print('NATIVE NETWORK', flow['action'], 'reply', mid, flush=True)
+        if flow['action'].startswith('data-'):
+            if mid != 28 and len(msg) in (9, 13):
+                print('NATIVE NETWORK', flow['action'], mid, msg[5:].hex(), flush=True)
+            return
         if flow['action'] == 'cellular':
             if mid == 28 and len(msg) == 13:
                 request, validity = struct.unpack_from('!ii', msg, 5)

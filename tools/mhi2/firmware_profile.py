@@ -32,6 +32,12 @@ PROFILES = {
     'vw': dict(brand='volkswagen', title='Volkswagen MHI2', keyboard=13, touch=True,
                train='MHI2_ER_VWG11_K3342', mu='1427', oscillator_12mhz=False,
                metadata='/home/iscle/Downloads/mhi2-analysis/extracted/metainfo2.txt'),
+    'vw-g13': dict(brand='volkswagen', title='Volkswagen Discover Pro (MU1367)', keyboard=13,
+                   touch=True, train='MHI2_ER_VWG13_P4521', mu='1367',
+                   oscillator_12mhz=False, metadata='', display=(1280, 640),
+                   touch_scale=2,  # keypanel.touch.scaleX/Y=2.0 in the HMI start script
+                   # displaymanager of this train expects a newer IPower service key
+                   display_power_key='0bfa6630-3507-5427-be78-4c68f807cc18'),
     'audi-a3': dict(brand='audi', title='Audi A3 MMI', keyboard=1, touch=False,
                     train='MHI2_ER_AU37x_P5089', mu='1326', oscillator_12mhz=True,
                     metadata='/home/iscle/mhi2-audi-port/firmware/metainfo2.txt'),
@@ -54,10 +60,14 @@ def select_profile(metadata=None, brand='auto'):
         else:
             brand = 'generic'
     name = {'porsche': 'porsche', 'volkswagen': 'vw', 'audi': 'audi-a3'}.get(brand)
+    # Several trains share a brand; an exact train match selects its own profile.
+    name = next((key for key, value in PROFILES.items()
+                 if value['brand'] == brand and value['train'] == release), name)
     profile = dict(PROFILES[name]) if name else dict(
         title='MHI2', keyboard=13, touch=True, train='', mu='',
         oscillator_12mhz=False, metadata='')
     profile.update(name=name, brand=brand, release=release)
+    profile.setdefault('display', (800, 480))
     if release:
         profile['train'] = release
     if metadata.get('MUVersion'):
@@ -86,6 +96,9 @@ def configure(name, media=None):
     os.environ['MHI2_FIRMWARE'] = name
     profile = dict(PROFILES[name])
     os.environ['MHI2_OSCILLATOR_12MHZ'] = str(int(profile['oscillator_12mhz']))
+    os.environ['MHI2_DISPLAY_SIZE'] = '%dx%d' % profile.get('display', (800, 480))
+    if 'display_power_key' in profile:
+        os.environ.setdefault('MHI2_DISPLAY_POWER_KEY', profile['display_power_key'])
     if name == 'porsche' and not media:
         raise ValueError('Porsche requires --media with prepared Porsche images')
     if name == 'audi-a3' or media:

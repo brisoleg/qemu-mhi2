@@ -16,6 +16,7 @@ import subprocess
 import sys
 from lzo_library import load_lzo2
 from firmware_profile import PROFILES, common_metadata
+from enlarge_app import fit_app
 
 SCRIPTS = Path(__file__).resolve().parent
 REPO = SCRIPTS.parents[1]
@@ -85,6 +86,8 @@ def main():
     ap.add_argument('--bootstrap', type=Path, required=True, help='Extracted bootstrap-v1 directory')
     ap.add_argument('--output', type=Path, required=True, help='New build directory outside the source checkout')
     ap.add_argument('--arm-prefix', default='arm-none-eabi-', help='Toolchain path/prefix ending in arm-none-eabi-')
+    ap.add_argument('--native', action='store_true',
+                    help='Optimize QEMU for this computer: LTO, -O3 -march=native')
     ap.add_argument('--jobs', type=int, default=min(os.cpu_count() or 1, 8))
     args = ap.parse_args()
     args.archive = args.archive.resolve(strict=True)
@@ -120,6 +123,8 @@ def main():
     args.output.mkdir(parents=True)
     firmware = args.output/'firmware'
     run([sevenzip, 'x', '-y', '-o'+str(firmware), args.archive], stdout=subprocess.DEVNULL)
+    if not (firmware/'MMX2').exists() and (firmware/'mmx2').is_dir():
+        (firmware/'mmx2').rename(firmware/'MMX2')  # some packages use lower case
     metadata = common_metadata(firmware/'metainfo2.txt')
     expected = PROFILES[args.firmware]['train']
     if metadata.get('release') != expected:
@@ -131,6 +136,7 @@ def main():
     run([REPO/'configure', '--target-list=arm-softmmu', '--disable-docs',
          '--disable-sdl', '--disable-gtk', '--disable-fuse', '--disable-werror',
          '--disable-rust', '--enable-libusb', '--enable-slirp',
+         *(['--enable-lto', '--extra-cflags=-O3 -march=native'] if args.native else []),
          '--python='+sys.executable], cwd=build)
     run(['ninja', '-C', build, '-j', args.jobs, 'qemu-system-arm'])
     bridge = args.output/'bridge'
@@ -139,14 +145,15 @@ def main():
     run(['bash', SCRIPTS/'glforward/build_local.sh'], env=env)
     media = args.output/'media'
     base, main_ifs, ui = media/'base', media/'main-ifs', media/'ui'
+    app = firmware/'MMX2/app/70/default/app.img'
+    disk = fit_app(args.bootstrap/'emmc-template.raw', app, args.output/'emmc-template.raw')
     run([sys.executable, SCRIPTS/'prepare.py', '--extracted', firmware,
          '--base-nor', args.bootstrap/'nor.bin', '--base-iram', args.bootstrap/'iram.bin',
-         '--base-emmc', args.bootstrap/'emmc-template.raw', '--output', base])
+         '--base-emmc', disk, '--output', base])
     run([sys.executable, SCRIPTS/'extract_main_ifs.py',
          firmware/'MMX2/mifs-stage2/70/default/mifs-stage2.img', main_ifs])
     run([sys.executable, SCRIPTS/'prepare_ui.py', '--base', base, '--main-ifs', main_ifs,
-         '--app', firmware/'MMX2/app/70/default/app.img', '--formatted-disk',
-         args.bootstrap/'emmc-template.raw', '--bridge-dir', bridge, '--output', ui])
+         '--app', app, '--formatted-disk', disk, '--bridge-dir', bridge, '--output', ui])
     launcher = args.output/'run.sh'
     launcher.write_text('#!/usr/bin/env bash\nset -euo pipefail\n'
         'here=$(cd "$(dirname "$0")" && pwd)\n'

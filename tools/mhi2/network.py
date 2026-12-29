@@ -10,7 +10,7 @@ import sys
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('connection', choices=('wifi', 'cellular'))
+    parser.add_argument('connection', choices=('wifi', 'cellular', 'data-automatic', 'data-manual', 'data-never'))
     parser.add_argument('--ssid', default='QEMU Wi-Fi')
     parser.add_argument('--fifo', type=Path, default=Path('/tmp/mhi2-rcc-input'))
     args = parser.parse_args()

@@ -128,6 +128,9 @@ class Services:
             'calls':{'0':'setStatus(int32 status, uint32 label)'},
             'replies':{}, 'attrs':{}}
         self.persistence = Persistence()
+        from firmware_profile import common_metadata
+        # P4521's connectionmanager publishes the data services itself, like K5126's.
+        self.native_data = 'P4521' in str(common_metadata().get('release'))
         self.by_uuid = {uuid.UUID(v['uuid']).bytes:k for k,v in self.definitions.items() if k != 'DSIKeyPanel'}
         self.inventory = inventory()
         self.values = {}
@@ -138,7 +141,7 @@ class Services:
         for name, d in self.definitions.items():
             if name == 'DSIKeyPanel':
                 continue  # Its input-event reply channel is owned by Peer.
-            if (SCHEMA_FILE == 'dsi_schema_pog11_k5126.json' and
+            if ((SCHEMA_FILE == 'dsi_schema_pog11_k5126.json' or self.native_data) and
                     name in ('DSIDataConnection', 'DSIDataConfiguration')):
                 # K5126's native MMX agent 316 publishes these. Registering
                 # RCC copies first prevents the real provider from joining

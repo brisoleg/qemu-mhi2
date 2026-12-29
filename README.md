@@ -17,6 +17,7 @@ brand:
 | --- | --- | --- | --- |
 | `audi-a3` | `MHI2_ER_AU37x_P5089` | 1326 | MMI rotary controller, context keys; no touchscreen |
 | `vw` | `MHI2_ER_VWG11_K3342` | 1427 | Touchscreen and VW side keys/knobs |
+| `vw-g13` | `MHI2_ER_VWG13_P4521` | 1367 | 1280×640 touchscreen (Discover Pro 9.2"); see [P4521.md](tools/mhi2/P4521.md) |
 | `porsche` | `MHI2_ER_POG11_K5126` | 1394 | Touchscreen and Porsche PCM fascia |
 
 Use variant-70 update assets for these profiles. The builder checks the

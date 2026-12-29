@@ -38,6 +38,8 @@ class Persistence:
         metadata = common_metadata() if metadata is None else metadata
         if metadata.get('release') == 'MHI2_ER_POG11_K5126':
             self.configure_porsche(config)
+        elif 'P4521' in str(metadata.get('release')):
+            self.configure_vw_wlan()
         for key, field in [('30:1966084', 'release'), ('30:1966083', 'MUVersion')]:
             if metadata.get(field):
                 self.values[key] = dict(type='string', value=metadata[field])
@@ -46,6 +48,27 @@ class Persistence:
             # trims whitespace (onIdentificationMuTrainChanged, 0x18d81c).
             self.values['46924065:401'] = dict(
                 type='blob', value=metadata['release'].encode().ljust(32, b' ').hex())
+
+    def configure_vw_wlan(self):
+        # A car whose unit has Wi-Fi, also as a client of a phone. Same places as in configure_porsche.
+        self.values['0:3221356586'] = dict(type='blob', value='000000')
+        self.values['0:3221356610'] = dict(type='blob', value='01')
+        coding = bytearray.fromhex(self.values['28180695:1']['value'])
+        adaptation = bytearray.fromhex(self.values['28442848:100']['value'])
+        coding[24] |= 0x08
+        adaptation[16] = 1
+        adaptation[51] |= 0x04
+        # System languages (LoadSystemLanguagesImpl): a count, then entries of five letters and a type: first the
+        # languages, then the fallback of each. 389 bytes or it is ignored. Without a list the unit falls back
+        # to all of its variant's languages, finds Arabic there and switches to it.
+        names = ('en_GB', 'de_DE', 'pl_PL')
+        table = bytearray(389)
+        table[0] = len(names)
+        for index, name in enumerate(names + ('en_GB',) * len(names)):
+            table[1 + index * 6:7 + index * 6] = name.encode() + b'\1'
+        self.values['52166966:201'] = dict(type='blob', value=table.hex())
+        self.values['28180695:1']['value'] = coding.hex()
+        self.values['28442848:100']['value'] = adaptation.hex()
 
     def configure_porsche(self, config):
         # TelephoneDiagnosis::diagCBDiagnosisPModeValues reads byte 1 bit 3
