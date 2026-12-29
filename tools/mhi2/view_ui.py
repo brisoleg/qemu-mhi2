@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QPoint
+from PySide6.QtCore import Qt, QTimer, QPoint, QFileSystemWatcher
 from PySide6.QtGui import QImage, QShortcut, QKeySequence
 from PySide6.QtWidgets import QApplication, QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QMessageBox
 from firmware_profile import common_metadata, select_profile
@@ -28,15 +28,23 @@ PORSCHE_KEYS = [(('TUNER', 15), ('SOURCE', 103)),
 
 class Panel(FrameView):
     def __init__(self, status, profile=None):
-        super().__init__(800, 480)
+        profile = current() if profile is None else profile
+        self.display = profile.get('display', (800, 480))
+        super().__init__(*self.display)
         self.status = status
-        self.touch_enabled = (current() if profile is None else profile)["touch"]
+        self.touch_enabled = profile["touch"]
         self.frame = QImage()
         self.stamp = None
         self.pressed = None
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
+        self.output = Path(os.environ.get('MHI2_GL_FRAME', '/tmp/glhost_frame.ppm'))
+        self.watcher = QFileSystemWatcher(self)
+        self.watcher.fileChanged.connect(self.refresh)
+        # The bridge publishes by rename. Re-arm the watch on the new inode.
+        # Timer covers initial creation, lost events and the pre-GLES screen.
         self.timer.start(50)
+        self.refresh()
 
     def send(self, event):
         try:
@@ -50,13 +58,14 @@ class Panel(FrameView):
             self.status.setText(f'RCC input unavailable: {exc.strerror}')
 
     def touch(self, action, point):
-        self.send(dict(type='touch', action=action, x=max(0, min(799, point.x())),
-                       y=max(0, min(479, point.y()))))
+        self.send(dict(type='touch', action=action, x=max(0, min(self.display[0]-1, point.x())),
+                       y=max(0, min(self.display[1]-1, point.y()))))
 
     def guest_point(self, point):
         rect = self.frame_rect()
-        return QPoint(max(0, min(799, int((point.x() - rect.x()) * 800 / rect.width()))),
-                      max(0, min(479, int((point.y() - rect.y()) * 480 / rect.height()))))
+        width, height = self.display
+        return QPoint(max(0, min(width-1, int((point.x() - rect.x()) * width / rect.width()))),
+                      max(0, min(height-1, int((point.y() - rect.y()) * height / rect.height()))))
 
     def mousePressEvent(self, event):
         if (self.touch_enabled and event.button() == Qt.LeftButton and
@@ -77,16 +86,27 @@ class Panel(FrameView):
             self.pressed = None
 
     def refresh(self):
-        path = Path('/tmp/glhost_frame.ppm')
+        path = self.output
+        if not path.exists():
+            # No GLES bridge output yet: show the display controller's screendump.
+            path = Path('/tmp/mhi2-frame.ppm')
         try:
-            stamp = path.stat().st_mtime_ns
+            if path == self.output and str(path) not in self.watcher.files():
+                self.watcher.addPath(str(path))
+            stat = path.stat()
+            stamp = (stat.st_ino, stat.st_mtime_ns)
             if stamp == self.stamp:
                 return
             # Validate the complete PPM before reading a concurrently written frame.
             data = path.read_bytes()
-            if not data.startswith(b'P6\n800 480\n255\n') or len(data) != 1152015:
+            header = b'P6\n%d %d\n255\n' % self.display
+            if not data.startswith(header) or len(data) != len(header)+self.display[0]*self.display[1]*3:
                 return
-            frame = QImage.fromData(data, 'PPM')
+            w, h = self.display
+            # QImage borrows the validated RGB888 buffer until the next frame.
+            pixels = memoryview(data)[len(header):]
+            frame = QImage(pixels, w, h, 3*w, QImage.Format_RGB888)
+            self.pixels = pixels
             if not frame.isNull():
                 self.frame, self.stamp = frame, stamp
                 self.update()

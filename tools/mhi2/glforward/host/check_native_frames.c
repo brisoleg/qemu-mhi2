@@ -47,6 +47,22 @@ int main(void)
     assert(valid_record(131,28,(uint8_t *)request));
     assert(!valid_record(131,24,(uint8_t *)request));
     request[2]=4096;assert(!valid_record(131,28,(uint8_t *)request));
+    /* A retained surface is the only copy, so never evict it on cache pressure. */
+    for (unsigned i=1;i<=16;i++)
+        assert(native_frame_store_mode(i,8,8,capture(1,0,0),1));
+    unsigned char *extra=capture(0,1,0);
+    assert(!native_frame_store_mode(17,8,8,extra,1));
+    free(extra);
+    native_frame_store(18,8,8,capture(0,1,0));
+    assert(native_frame_upload(1,8,8));
+    native_frame_remove(1);
+    assert(native_frame_store_mode(17,8,8,capture(0,1,0),1));
+    for (unsigned i=2;i<=17;i++)native_frame_remove(i);
+    uint32_t retain[]={0,0,1280,640,GL_RGBA,GL_UNSIGNED_BYTE,17};
+    assert(valid_record(139,sizeof(retain),(uint8_t *)retain));
+    assert(!valid_record(139,24,(uint8_t *)retain));
+    retain[6]=0;
+    assert(!valid_record(139,sizeof(retain),(uint8_t *)retain));
     puts("PASS: cross-process CWM pixels, frame updates, owner cleanup, cache misses, GL state, record validation");
     return 0;
 }

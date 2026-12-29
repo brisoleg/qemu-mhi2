@@ -98,8 +98,21 @@ static void native_window_swap(void *surface)
     /* CWM EGL images retain the GLES bottom-left row order. TCG has coherent
      * RAM; the barrier orders publication before the CWM swap notification. */
     u32 readback[7]={0,0,b->width,b->height,0x1908,0x1401,s->ids[s->index]};
+#ifdef MHI2_HOST_CWM
+    /* 139 pins a full-screen surface in the compositor cache. If the cache
+     * is full, the host asks for the normal readback instead. */
+    u32 retained=0;
+    if (b->width==1280 && b->height==640 && readback[6]) {
+        emit_iv(139,(i32 *)readback,7);
+        if (recv_all(&retained,4)) return;
+    }
+    if (!retained) {
+#endif
     emit_iv(131,(i32 *)readback,7);
     if(recv_all(s->mapped[s->index],b->width*b->height*4))return;
+#ifdef MHI2_HOST_CWM
+    }
+#endif
     __sync_synchronize();
     u32 fence[2]={~0u,0};
     int r=native.swap(s->window,1,s->index,0,0,fence);

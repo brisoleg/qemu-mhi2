@@ -134,6 +134,25 @@ static unsigned char *display_rgba;
 static const char *frame_path(void)
 { const char *p=getenv("MHI2_GL_FRAME");return p&&*p?p:"/tmp/glhost_frame.ppm"; }
 
+/* One write per row; the caller renames only complete files into place. */
+static int write_rgb_rows(FILE *out, const uint8_t *src, int width, int height, int stride)
+{
+    if (width <= 0 || height <= 0) return 0;
+    size_t bytes = (size_t)width * 3;
+    uint8_t *row = malloc(bytes);
+    if (!row) return 0;
+    int ok = 1;
+    for (int y = 0; y < height; ++y) {
+        const uint8_t *in = src + (ptrdiff_t)y * stride;
+        for (int x = 0; x < width; ++x) {
+            memcpy(row + x * 3, in + x * 4, 3);
+        }
+        if (fwrite(row, 1, bytes, out) != bytes) { ok = 0; break; }
+    }
+    free(row);
+    return ok;
+}
+
 static void dump_frame(const char *path)
 {
     if (!win) return;
@@ -151,12 +170,8 @@ static void dump_frame(const char *path)
     FILE *f = fopen(temporary, "wb");
     if (f) {
         fprintf(f, "P6\n%d %d\n255\n", win_w, win_h);
-        for (int y = win_h - 1; y >= 0; y--) {       /* flip: GL origin bottom-left */
-            const unsigned char *row = rgba + (size_t)y * win_w * 4;
-            for (int x = 0; x < win_w; x++)
-                fwrite(row + x * 4, 1, 3, f);          /* RGBA -> RGB */
-        }
-        if (fclose(f) == 0) rename(temporary, path);
+        int ok = write_rgb_rows(f, rgba + (size_t)(win_h - 1)*win_w*4, win_w, win_h, -win_w*4);
+        if (fclose(f) == 0 && ok) rename(temporary, path);
     }
     free(rgba);
 }
@@ -177,9 +192,8 @@ static void video_display_changed(void)
              * whole frame. Publish the negotiated viewport at native size. */
             int *s=v->source;
             if(f){fprintf(f,"P6\n%d %d\n255\n",s[2],s[3]);
-                for(int y=0;y<s[3];y++)for(int x=0;x<s[2];x++)
-                    fwrite(v->rgba+((size_t)(y+s[1])*v->width+x+s[0])*4,1,3,f);
-                if(!fclose(f)&&!rename(tmp,cluster_path))v->published_frames=v->frames;}
+                int ok=write_rgb_rows(f,v->rgba+((size_t)s[1]*v->width+s[0])*4,s[2],s[3],v->width*4);
+                if(!fclose(f)&&ok&&!rename(tmp,cluster_path))v->published_frames=v->frames;}
         }
         if(!active)unlink(cluster_path);
     }
@@ -190,8 +204,8 @@ static void video_display_changed(void)
     char tmp[4096];snprintf(tmp,sizeof(tmp),"%s.tmp",frame_path());
     FILE *f=fopen(tmp,"wb");
     if(f){fprintf(f,"P6\n%d %d\n255\n",win_w,win_h);
-        for(int y=win_h-1;y>=0;y--)for(int x=0;x<win_w;x++)fwrite(rgba+((size_t)y*win_w+x)*4,1,3,f);
-        if(!fclose(f))rename(tmp,frame_path());}
+        int ok=write_rgb_rows(f,rgba+(size_t)(win_h-1)*win_w*4,win_w,win_h,-win_w*4);
+        if(!fclose(f)&&ok)rename(tmp,frame_path());}
     free(rgba);
 }
 
@@ -210,6 +224,10 @@ static int read_full(int fd, void *buf, size_t n)
 static void ensure_window(int w, int h)
 {
     if (win) return;
+    /* The guest shim asks for 800x480 before it knows the panel size. */
+    const char *panel_size = getenv("MHI2_DISPLAY_SIZE");
+    int dw, dh;
+    if (panel_size && sscanf(panel_size, "%dx%d", &dw, &dh) == 2) { w = dw; h = dh; }
     if (w <= 0 || w > 8192) w = DEFAULT_W;
     if (h <= 0 || h > 8192) h = DEFAULT_H;
 
@@ -364,7 +382,8 @@ static int valid_record(uint32_t op,uint32_t len,const uint8_t *p)
     if(op==135)return len>8 && len<=VIDEO_MAX_PACKET+8 && u32(p,4)==len-8;
     if(op==136)return len==68;
     if(op==137)return len==4;
-    if(op==131)return len==28 && i32(p,8)>0 && i32(p,8)<=2048 &&
+    if(op==139 && (len!=28 || u32(p,8)!=1280 || u32(p,12)!=640 || !u32(p,24)))return 0;
+    if(op==131 || op==139)return len==28 && i32(p,8)>0 && i32(p,8)<=2048 &&
         i32(p,12)>0 && i32(p,12)<=2048 && u32(p,16)==GL_RGBA && u32(p,20)==GL_UNSIGNED_BYTE;
     if(op==132)return len==12 && u32(p,4)>0 && u32(p,4)<=2048 && u32(p,8)>0 && u32(p,8)<=2048;
     if(op==133)return len==4;
@@ -486,13 +505,22 @@ static void serve(int cfd)
             break;
         }
         case 133: native_frame_remove(u32(p,0));break;
-        case 120: case 131: {
+        case 120: case 131: case 139: {
             size_t size=(size_t)u32(p,8)*u32(p,12)*4;
             unsigned char *pixels=calloc(1,size);if(!pixels)return;
             GLint alignment;glGetIntegerv(GL_PACK_ALIGNMENT,&alignment);
             glPixelStorei(GL_PACK_ALIGNMENT,1);
             glReadPixels(i32(p,0),i32(p,4),i32(p,8),i32(p,12),GL_RGBA,GL_UNSIGNED_BYTE,pixels);
             glPixelStorei(GL_PACK_ALIGNMENT,alignment);
+            if(op==139){
+                uint32_t hit=native_frame_store_mode(u32(p,24),1280,640,pixels,1);
+                if(!hit)free(pixels);
+                static unsigned retained;
+                if(hit && (++retained==1 || retained%120==0))
+                    fprintf(stderr,"glhost: %u full-screen CWM readbacks avoided\n",retained);
+                if(write(STDOUT_FILENO,&hit,4)!=4)return;
+                break;
+            }
             size_t done=0;
             while(done<size){ssize_t n=write(STDOUT_FILENO,pixels+done,size-done);
                 if(n<0&&errno==EINTR)continue;
