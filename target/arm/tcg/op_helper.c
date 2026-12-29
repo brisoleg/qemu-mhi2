@@ -471,10 +471,23 @@ void HELPER(wfit)(CPUARMState *env, uint32_t rd)
 void HELPER(sev)(CPUARMState *env)
 {
     CPUState *cs = env_cpu(env);
+    /*
+     * QNX executes SEV very frequently. Kicking a vCPU costs a futex call
+     * and forces it out of its TB chain, so only kick those asleep in WFE;
+     * a running vCPU sees its event register at its next WFE.
+     */
     CPU_FOREACH(cs) {
         ARMCPU *target_cpu = ARM_CPU(cs);
-        target_cpu->env.event_register = true;
-        if (!qemu_cpu_is_self(cs)) {
+        qatomic_set(&target_cpu->env.event_register, true);
+    }
+    /* Pairs with the barrier after halt_reason is set to HALT_WFE. */
+    smp_mb();
+    CPU_FOREACH(cs) {
+        ARMCPU *target_cpu = ARM_CPU(cs);
+        if (!qemu_cpu_is_self(cs) &&
+            qatomic_read(&target_cpu->env.halt_reason) == HALT_WFE) {
+            /* The sleeper checks for work and waits under the BQL. */
+            BQL_LOCK_GUARD();
             qemu_cpu_kick(cs);
         }
     }
@@ -631,6 +644,8 @@ void HELPER(wfe)(CPUARMState *env, uint32_t insn_len)
     }
 
     qatomic_set(&env->halt_reason, HALT_WFE);
+    /* Pairs with the barrier in HELPER(sev). */
+    smp_mb();
     cs->exception_index = EXCP_HLT;
     cs->halted = 1;
     cpu_loop_exit(cs);
@@ -726,6 +741,8 @@ void HELPER(wfet)(CPUARMState *env, uint32_t rd)
     }
 
     qatomic_set(&env->halt_reason, HALT_WFE);
+    /* Pairs with the barrier in HELPER(sev). */
+    smp_mb();
     cs->exception_index = EXCP_HLT;
     cs->halted = 1;
     cpu_loop_exit(cs);

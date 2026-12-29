@@ -30,6 +30,7 @@ typedef struct DMAChannel {
     unsigned index;
     unsigned trace_count;
     int64_t remaining_ns;
+    int64_t deadline_ns; /* when the running or last half-buffer ends */
 } DMAChannel;
 
 struct Tegra30APBDMAState {
@@ -100,6 +101,7 @@ static void dma_schedule(DMAChannel *c)
 {
     if (!dma_running(c) || !dma_request(c)) {
         c->remaining_ns = dma_remaining(c);
+        c->deadline_ns = 0;
         timer_del(c->timer);
         c->r[1] &= ~EN;
         if (c->r[3] & EN) {
@@ -121,12 +123,21 @@ static void dma_schedule(DMAChannel *c)
         /* The attached MHI2 TDM link is 48 kHz, eight 32-bit slots/frame.
          * A continuous transfer interrupts at each half-buffer boundary. */
         unsigned bytes = (c->r[0] & 0xfffc) + 4;
+        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), base = now;
         if (!c->remaining_ns) {
             c->remaining_ns = MAX(1000ULL, (uint64_t)bytes *
                                   1000000000 / (48000 * 32));
+            /* The link never waits for the interrupt handler: count from the
+             * end of the last half-buffer, or the guest's sound runs slow. */
+            if (c->deadline_ns && now - c->deadline_ns < 100 * SCALE_MS) {
+                base = c->deadline_ns;
+            }
         }
-        timer_mod(c->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                  c->remaining_ns);
+        /* Catch up at no more than twice the speed: the guest's driver logs
+         * every half-buffer that ends too soon after the one before. */
+        c->deadline_ns = MAX(now + (base == now ? 0 : c->remaining_ns / 2),
+                             base + c->remaining_ns);
+        timer_mod(c->timer, c->deadline_ns);
     }
 }
 
@@ -148,6 +159,58 @@ static bool dma_memory(DMAChannel *c, uint8_t *buffer, unsigned bytes, bool writ
         done += n;
     }
     return true;
+}
+
+/* Optional host tap for the media slots: with MHI2_MEDIA_PCM=FILE the
+ * entertainment pair goes to FILE (a FIFO or a plain file) as 48 kHz stereo
+ * S16LE. Measured with a tone on MPL3: in each 32-byte frame the left sample is
+ * in bytes 0-1 and the right one in bytes 5-6. MHI2_AUDIO_PEAKS=1 prints the
+ * peak of all 16 half-slots every second. */
+static void media_tap(const uint8_t *buffer, unsigned bytes)
+{
+    static int fd = -2, peaks, peak[16], frames;
+    static const char *path;
+    int16_t out[32768];
+    unsigned n = 0;
+    if (fd == -2) {
+        path = getenv("MHI2_MEDIA_PCM");
+        peaks = !!getenv("MHI2_AUDIO_PEAKS");
+        fd = -1;
+    }
+    if (path && fd < 0) {
+        fd = open(path, O_WRONLY | O_CREAT | O_NONBLOCK, 0644);
+#ifdef F_SETPIPE_SZ
+        if (fd >= 0) {
+            fcntl(fd, F_SETPIPE_SZ, 16384); /* a FIFO: at most 85 ms late */
+        }
+#endif
+    }
+    if (!peaks && fd < 0) {
+        return;
+    }
+    for (unsigned i = 0; i + 32 <= bytes; i += 32) {
+        if (peaks) {
+            for (int k = 0; k < 16; k++) {
+                peak[k] = MAX(peak[k], abs((int16_t)lduw_le_p(buffer + i + 2 * k)));
+            }
+        }
+        out[n++] = lduw_le_p(buffer + i);
+        out[n++] = lduw_le_p(buffer + i + 5);
+    }
+    if (fd >= 0 && write(fd, out, n * 2) < 0 && errno != EAGAIN) {
+        close(fd);
+        fd = -1;
+    }
+    frames += n / 2;
+    if (peaks && frames >= 48000) {
+        fprintf(stderr, "audio peaks:");
+        for (int k = 0; k < 16; k++) {
+            fprintf(stderr, " %d", peak[k]);
+            peak[k] = 0;
+        }
+        fprintf(stderr, "\n");
+        frames = 0;
+    }
 }
 
 static void dma_complete(void *opaque)
@@ -173,6 +236,7 @@ static void dma_complete(void *opaque)
          * ANN1/ANN2 in the final 32-bit word of each eight-slot frame.
          * The host companion reads this downstream tap, never guest queues. */
         if (apb == 0x7008000c) {
+            media_tap(buffer, bytes);
             for (unsigned i = 0; i + 32 <= bytes; i += 32) {
                 int sample = (int16_t)lduw_le_p(buffer + i + 28) +
                              (int16_t)lduw_le_p(buffer + i + 30);
