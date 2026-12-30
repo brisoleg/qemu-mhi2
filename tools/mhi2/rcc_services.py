@@ -16,6 +16,10 @@ from rcc_persistence import Persistence, Reader
 from rcc_features import verify_data_signature, FEATURES
 from firmware_profile import common_metadata
 
+# MHI2_EQ_BANDS=110,250,1000,5000,10000 simulates an amplifier with five bands.
+# The HMI then shows "Set equaliser manually" instead of bass, mid and treble.
+EQ_BANDS = [int(f) for f in os.environ.get('MHI2_EQ_BANDS', '').split(',') if f]
+
 FIRMWARE = common_metadata()
 SCHEMA_FILE = ('dsi_schema_pog11_k5126.json'
                if FIRMWARE.get('release') == 'MHI2_ER_POG11_K5126'
@@ -159,6 +163,10 @@ class Services:
             raise ValueError((name, method, values, spec))
         return mid, b''.join(encode(t,v) for t,v in zip(spec['types'], values))
 
+    def equalizer_gains(self):
+        stored = self.values.get(('DSISound', 'updateEqualizer'))
+        return list(stored[1]) if stored else [0] * len(EQ_BANDS)
+
     def initial(self, name, spec):
         if name.startswith('Spy'):
             source = self.definitions[name]['initial_source']
@@ -199,6 +207,10 @@ class Services:
                 vals[:2] = [0, 30] if method == 'updateVolumeRange' else [-9, 9]
             elif method == 'updateVolume':
                 vals[:3] = [0, 1, 15]
+            elif method == 'updateEqualizerRange' and EQ_BANDS:
+                vals[:3] = [-9, 9, list(EQ_BANDS)]
+            elif method == 'updateEqualizer' and EQ_BANDS:
+                vals[:2] = [list(EQ_BANDS), self.equalizer_gains()]
         if name == 'DSIAMFMTuner':
             if method == 'updateWavebandInfoList':
                 vals[0] = [dict(waveband=1, lowerLimit=87500, upperLimit=108000,
@@ -273,6 +285,19 @@ class Services:
                 values = list(struct.unpack('!' + 'i' * count, data)) + [low, high]
                 if method == 'getVolumeRange': values.append(1)
                 return [self.reply(name, response, values)]
+            match = re.fullmatch(r'(get|set|increase|decrease)Equalizer', method)
+            if match and EQ_BANDS:
+                operation, gains = match[1], self.equalizer_gains()
+                if operation != 'get':
+                    layout = '!iiii' if operation == 'set' else '!iiih'
+                    if len(data) != struct.calcsize(layout): raise ValueError('Invalid equalizer request')
+                    _, _, frequency, amount = struct.unpack(layout, data)
+                    band = EQ_BANDS.index(frequency)
+                    value = amount if operation == 'set' else gains[band] + amount * (1 if operation == 'increase' else -1)
+                    gains[band] = max(-9, min(9, value))
+                self.values[name, 'updateEqualizer'] = [list(EQ_BANDS), gains]
+                print('EQUALIZER', dict(zip(EQ_BANDS, gains)), flush=True)
+                return [self.reply(name, 'updateEqualizer', [list(EQ_BANDS), gains, 1])]
             match = re.fullmatch(r'(get|set|increase|decrease)(Volume|Balance|Bass|Treble|Fader|Middle|Subwoofer|InputGainOffset|SurroundLevel|NoiseCompensation)', method)
             if match:
                 operation, field = match.groups()

@@ -111,6 +111,24 @@ class Checks(unittest.TestCase):
                          [s.reply('DSISound', 'updateVolume', [0x57, 1, 30, 1])])
         with self.assertRaises(ValueError): call('getVolume', b'')
 
+    def test_five_band_equalizer(self):
+        bands = [110, 250, 1000, 5000, 10000]
+        s = Services()
+        d = s.definitions['DSISound']
+        specs = {v['name']: v for v in d['replies'].values()}
+        calls = {v.split('(')[0]: int(k) for k, v in d['calls'].items()}
+        self.assertIsNone(s.initial('DSISound', specs['updateEqualizerRange'])[2])  # Off by default.
+        with patch('rcc_services.EQ_BANDS', bands):
+            self.assertEqual(s.initial('DSISound', specs['updateEqualizerRange'])[:3], [-9, 9, bands])
+            self.assertEqual(s.initial('DSISound', specs['updateEqualizer'])[:2], [bands, [0] * 5])
+            for frequency, value in ((110, 5), (250, -12), (10000, 9)):
+                (_, wire), = s.handle('DSISound', calls['setEqualizer'],
+                                      struct.pack('!iiii', 0, 1, frequency, value))
+            reader = Reader(wire)
+            self.assertEqual(decode('OptionalInt32VarArray', reader), bands)
+            self.assertEqual(decode('OptionalInt32VarArray', reader), [5, -9, 0, 0, 9])
+            self.assertEqual(s.initial('DSISound', specs['updateEqualizer'])[1], [5, -9, 0, 0, 9])
+
     def test_all_initial_notifications_encode(self):
         s = Services()
         for name, definition in s.definitions.items():
